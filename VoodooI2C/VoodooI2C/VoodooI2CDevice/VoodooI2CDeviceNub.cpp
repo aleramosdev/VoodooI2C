@@ -111,17 +111,19 @@ IOReturn VoodooI2CDeviceNub::callPlatformFunction(const OSSymbol* functionName, 
 IOReturn VoodooI2CDeviceNub::disableInterrupt(int source) {
     if (has_gpio_interrupts) {
         return gpio_controller->disableInterrupt(gpio_pin);
-    } else {
+    } else if (has_apic_interrupts) {
         return acpi_device->disableInterrupt(source);
     }
+    return kIOReturnNoInterrupt;
 }
 
 IOReturn VoodooI2CDeviceNub::enableInterrupt(int source) {
     if (has_gpio_interrupts) {
         return gpio_controller->enableInterrupt(gpio_pin);
-    } else {
+    } else if (has_apic_interrupts) {
         return acpi_device->enableInterrupt(source);
     }
+    return kIOReturnNoInterrupt;
 }
 
 IOReturn VoodooI2CDeviceNub::evaluateDSM(const char *uuid, UInt32 index, OSObject **result) {
@@ -225,7 +227,7 @@ IOReturn VoodooI2CDeviceNub::validateAPICInterrupt() {
     const UInt16* interrupt_pin;
     if ((interrupt_array = OSDynamicCast(OSArray, acpi_device->getProperty(gIOInterruptSpecifiersKey))) &&
         (interrupt_data = OSDynamicCast(OSData, interrupt_array->getObject(0))) &&
-        (interrupt_pin = reinterpret_cast<const UInt16*>(interrupt_data->getBytesNoCopy(0, 1)))) {
+        (interrupt_pin = reinterpret_cast<const UInt16*>(interrupt_data->getBytesNoCopy(0, sizeof(UInt16))))) {
         apic_interrupt_pin = *interrupt_pin;
         if (*interrupt_pin <= 0x2f) {
             has_apic_interrupts = true;
@@ -233,12 +235,16 @@ IOReturn VoodooI2CDeviceNub::validateAPICInterrupt() {
             return kIOReturnSuccess;
         }
         has_high_apic_interrupts = true;
-        if (!checkKernelArg("-vi2c-force-gpio") && !checkKernelArg("-vi2c-force-polling")) {
+        IOPCIDevice *pci_dev = (controller && controller->nub && controller->nub->controller)
+            ? controller->nub->controller->physical_device.pci_device : nullptr;
+        bool force_polling = checkKernelArg("-vi2c-force-polling") ||
+            (pci_dev != nullptr && pci_dev->getProperty("force-polling") != nullptr);
+        if (!checkKernelArg("-vi2c-force-gpio") && !force_polling) {
             has_apic_interrupts = true;
             IOLog("%s::%s Using direct hardware APIC interrupt pin (0x%x)\n", getName(), acpi_device->getName(), *interrupt_pin);
             return kIOReturnSuccess;
         }
-        IOLog("%s::%s APIC interrupt pin 0x%x is above 0x2f; trying GPIO first (-vi2c-force-gpio)\n", getName(), acpi_device->getName(), *interrupt_pin);
+        IOLog("%s::%s APIC interrupt pin 0x%x is above 0x2f; trying GPIO first\n", getName(), acpi_device->getName(), *interrupt_pin);
     }
     return kIOReturnUnsupported;
 }
@@ -319,6 +325,7 @@ VoodooGPIO* VoodooI2CDeviceNub::getGPIOController() {
         gpio_controller = static_cast<VoodooGPIO *>(matched->metaCast("VoodooGPIO"));
 
     if (gpio_controller != NULL) {
+        gpio_controller->retain();
         IOLog("%s::%s Got GPIO Controller! %s\n", getName(), acpi_device->getName(), gpio_controller->getName());
     }
     name_match->release();
@@ -337,9 +344,10 @@ IOReturn VoodooI2CDeviceNub::getInterruptType(int source, int* interrupt_type) {
         if (ret != kIOReturnSuccess)
             return ret;
         return gpio_controller->getInterruptType(gpio_pin, interrupt_type);
-    } else {
+    } else if (has_apic_interrupts) {
         return acpi_device->getInterruptType(source, interrupt_type);
     }
+    return kIOReturnNoInterrupt;
 }
 
 IOWorkLoop* VoodooI2CDeviceNub::getWorkLoop(void) const {
@@ -347,7 +355,9 @@ IOWorkLoop* VoodooI2CDeviceNub::getWorkLoop(void) const {
 }
 
 IOReturn VoodooI2CDeviceNub::readI2C(UInt8* values, UInt16 length) {
-    return command_gate->attemptAction(OSMemberFunctionCast(IOCommandGate::Action, this, &VoodooI2CDeviceNub::readI2CGated), values, &length);
+    if (isInactive() || !command_gate || !controller)
+        return kIOReturnNotReady;
+    return command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &VoodooI2CDeviceNub::readI2CGated), values, &length);
 }
 
 IOReturn VoodooI2CDeviceNub::readI2CGated(UInt8* values, UInt16* length) {
@@ -373,10 +383,10 @@ IOReturn VoodooI2CDeviceNub::registerInterrupt(int source, OSObject *target, IOI
         if (ret != kIOReturnSuccess)
             return ret;
         return gpio_controller->registerInterrupt(gpio_pin, target, handler, refcon);
-    } else {
+    } else if (has_apic_interrupts) {
         return acpi_device->registerInterrupt(source, target, handler, refcon);
     }
-    return kIOReturnSuccess;
+    return kIOReturnNoInterrupt;
 }
 
 void VoodooI2CDeviceNub::releaseResources() {
@@ -386,6 +396,7 @@ void VoodooI2CDeviceNub::releaseResources() {
         OSSafeReleaseNULL(command_gate);
     }
 
+    OSSafeReleaseNULL(gpio_controller);
     OSSafeReleaseNULL(work_loop);
 }
 
@@ -487,9 +498,10 @@ IOReturn VoodooI2CDeviceNub::transferI2CGated(VoodooI2CTransferRequest* request)
 IOReturn VoodooI2CDeviceNub::unregisterInterrupt(int source) {
     if (has_gpio_interrupts) {
         return gpio_controller->unregisterInterrupt(gpio_pin);
-    } else {
+    } else if (has_apic_interrupts) {
         return acpi_device->unregisterInterrupt(source);
     }
+    return kIOReturnNoInterrupt;
 }
 
 IOReturn VoodooI2CDeviceNub::writeI2C(UInt8 *values, UInt16 length) {
