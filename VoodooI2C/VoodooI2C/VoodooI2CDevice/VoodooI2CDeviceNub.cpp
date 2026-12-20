@@ -233,12 +233,12 @@ IOReturn VoodooI2CDeviceNub::validateAPICInterrupt() {
             return kIOReturnSuccess;
         }
         has_high_apic_interrupts = true;
-        if (checkKernelArg("-vi2c-force-apic")) {
+        if (!checkKernelArg("-vi2c-force-gpio") && !checkKernelArg("-vi2c-force-polling")) {
             has_apic_interrupts = true;
-            IOLog("%s::%s Using APIC interrupt pin above 0x2f (0x%x) via -vi2c-force-apic\n", getName(), acpi_device->getName(), *interrupt_pin);
+            IOLog("%s::%s Using direct hardware APIC interrupt pin (0x%x)\n", getName(), acpi_device->getName(), *interrupt_pin);
             return kIOReturnSuccess;
         }
-        IOLog("%s::%s APIC interrupt pin 0x%x is above 0x2f; trying GPIO first with automatic APIC fallback\n", getName(), acpi_device->getName(), *interrupt_pin);
+        IOLog("%s::%s APIC interrupt pin 0x%x is above 0x2f; trying GPIO first (-vi2c-force-gpio)\n", getName(), acpi_device->getName(), *interrupt_pin);
     }
     return kIOReturnUnsupported;
 }
