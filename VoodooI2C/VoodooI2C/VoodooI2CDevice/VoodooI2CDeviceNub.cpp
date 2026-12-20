@@ -54,15 +54,42 @@ bool VoodooI2CDeviceNub::attach(IOService* provider, IOService* child) {
         gpio_controller = getGPIOController();
 
         if (!gpio_controller) {
-            IOLog("%s::%s Could not find GPIO controller, exiting\n", controller_name, child->getName());
-            return false;
+            if (has_high_apic_interrupts) {
+                IOLog("%s::%s Could not find GPIO controller, falling back to APIC pin 0x%x\n",
+                      controller_name, child->getName(), apic_interrupt_pin);
+                has_gpio_interrupts = false;
+                has_apic_interrupts = true;
+                interruptMode = "APIC";
+            } else {
+                IOLog("%s::%s Could not find GPIO controller, exiting\n", controller_name, child->getName());
+                return false;
+            }
+        } else {
+            // Give the GPIO controller some time to load
+            IOSleep(500);
+
+            IOReturn gpio_ret = gpio_controller->setInterruptTypeForPin(gpio_pin, gpio_irq);
+            if (gpio_ret == kIOReturnSuccess) {
+                interruptMode = "GPIO";
+            } else if (has_high_apic_interrupts) {
+                IOLog("%s::%s GPIO pin 0x%x cannot be configured for IRQ type 0x%x (0x%x), falling back to APIC pin 0x%x\n",
+                      controller_name, child->getName(), gpio_pin, gpio_irq, gpio_ret, apic_interrupt_pin);
+                has_gpio_interrupts = false;
+                has_apic_interrupts = true;
+                interruptMode = "APIC";
+            } else {
+                IOLog("%s::%s GPIO pin 0x%x cannot be configured for IRQ type 0x%x (0x%x), falling back to polling\n",
+                      controller_name, child->getName(), gpio_pin, gpio_irq, gpio_ret);
+                has_gpio_interrupts = false;
+                interruptMode = "Polling";
+            }
         }
-
-        // Give the GPIO controller some time to load
-        IOSleep(500);
-
-        interruptMode = "GPIO";
     } else if (has_apic_interrupts) {
+        interruptMode = "APIC";
+    } else if (has_high_apic_interrupts && !checkKernelArg("-vi2c-force-polling")) {
+        IOLog("%s::%s No GPIO interrupt found, automatically using APIC pin 0x%x\n",
+              controller_name, child->getName(), apic_interrupt_pin);
+        has_apic_interrupts = true;
         interruptMode = "APIC";
     } else {
         interruptMode = "Polling";
@@ -199,12 +226,19 @@ IOReturn VoodooI2CDeviceNub::validateAPICInterrupt() {
     if ((interrupt_array = OSDynamicCast(OSArray, acpi_device->getProperty(gIOInterruptSpecifiersKey))) &&
         (interrupt_data = OSDynamicCast(OSData, interrupt_array->getObject(0))) &&
         (interrupt_pin = reinterpret_cast<const UInt16*>(interrupt_data->getBytesNoCopy(0, 1)))) {
+        apic_interrupt_pin = *interrupt_pin;
         if (*interrupt_pin <= 0x2f) {
             has_apic_interrupts = true;
             IOLog("%s::%s Found valid APIC interrupt pin (0x%x)\n", getName(), acpi_device->getName(), *interrupt_pin);
             return kIOReturnSuccess;
         }
-        IOLog("%s::%s Warning: Incompatible APIC interrupt pin (0x%x > 0x2f)\n", getName(), acpi_device->getName(), *interrupt_pin);
+        has_high_apic_interrupts = true;
+        if (checkKernelArg("-vi2c-force-apic")) {
+            has_apic_interrupts = true;
+            IOLog("%s::%s Using APIC interrupt pin above 0x2f (0x%x) via -vi2c-force-apic\n", getName(), acpi_device->getName(), *interrupt_pin);
+            return kIOReturnSuccess;
+        }
+        IOLog("%s::%s APIC interrupt pin 0x%x is above 0x2f; trying GPIO first with automatic APIC fallback\n", getName(), acpi_device->getName(), *interrupt_pin);
     }
     return kIOReturnUnsupported;
 }

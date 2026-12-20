@@ -261,6 +261,8 @@ class EXPORT VoodooI2CDeviceNub : public IOService {
     UInt16 gpio_pin;
     UInt8 i2c_address;
     bool has_apic_interrupts {false};
+    bool has_high_apic_interrupts {false};
+    UInt16 apic_interrupt_pin {0};
     bool has_gpio_interrupts {false};
     bool use_10bit_addressing {false};
     IOWorkLoop* work_loop = nullptr;
